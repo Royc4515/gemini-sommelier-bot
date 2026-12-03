@@ -3,6 +3,11 @@
 **Status:** approved (owner, 2026-12-03: "מאשר את התוכנית")
 **Spec:** ./spec.md
 
+> **As built (2026-12-03):** the reply check is a module function,
+> `apps_script_client.check_reply(reply, ok, action)`, wrapped around
+> `post_json`, not a `post_checked` client method. That way every transport and
+> test double only needs `post_json`. Behavior is as planned.
+
 ## Approach
 Python only; `apps_script.js` is unchanged. Three independent parts, one PR.
 
