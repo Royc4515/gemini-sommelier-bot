@@ -5,6 +5,7 @@ Integration-style unit tests for the WSGI handler in api/index.py.
 All external I/O (Telegram, Gemini, Google Sheets) is mocked.
 """
 
+import contextlib
 import io
 import json
 import os
@@ -35,7 +36,7 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "123:FAKE_TOKEN"
 os.environ["TELEGRAM_SECRET_TOKEN"] = "test-secret"
 os.environ["ALLOWED_USER_ID"] = "999"
 os.environ["GEMINI_API_KEY"] = "fake-gemini-key"
-os.environ["WINE_CSV_URL"] = "https://fake/wines.csv"
+from chat_memory import MemoryContext  # noqa: E402
 
 
 _legacy_reads = None
@@ -187,7 +188,7 @@ class TestWebhookAuthorization(unittest.TestCase):
              patch("cellar.CellarBackend.get_state", return_value=None), \
              patch("cellar.CellarBackend.list_wines", return_value=wines), \
              patch("cellar.CellarBackend.set_state"), \
-             patch("chat_memory.ChatMemory.get_context", return_value=([], "")), \
+             patch("chat_memory.ChatMemory.get_context", return_value=MemoryContext()), \
              patch("chat_memory.ChatMemory.save_turn") as mock_save, \
              patch("wine_inventory.WineInventory.get_formatted_inventory", return_value="inv"), \
              patch("sommelier_ai.SommelierAI.parse_request",
@@ -427,6 +428,27 @@ class TestWebhookErrorHandling(unittest.TestCase):
         self.assertIn("שגיאה", sent_text)
 
 
+    def test_unconfirmed_flow_state_write_tells_the_user(self):
+        # Spec 011 AC 8: Apps Script answers a failed state write with HTTP 200
+        # {"error"}; the flow must not silently fail to advance.
+        env = _make_environ(body={"message": {"text": "/status", "chat": {"id": 999}}})
+        wines = [{"row": 2, "status": "Closed",
+                  "values": ["Flam", "Classico", "אדום", "2021"] + [""] * 10}]
+        with patch.dict(os.environ, {"SHEETS_MEMORY_URL": "https://example.test/exec"}), \
+             patch("cellar.CellarBackend.get_state", return_value=None), \
+             patch("cellar.CellarBackend.list_wines", return_value=wines), \
+             patch("apps_script_client.AppsScriptClient.post_json",
+                   return_value={"error": "Service invoked too many times"}), \
+             patch("telegram_client.TelegramClient.send_chat_action"), \
+             patch("telegram_client.TelegramClient.send_message") as mock_send, \
+             contextlib.redirect_stderr(io.StringIO()):
+            status, _ = _call_app(env)
+        self.assertEqual(status, "200 OK")
+        sent = " ".join(c.args[1] if len(c.args) > 1 else c.kwargs.get("text", "")
+                        for c in mock_send.call_args_list)
+        self.assertIn("שגיאה בעיבוד הבקשה", sent)
+
+
 class TestWebhookDeleteRouting(unittest.TestCase):
     """/delete and its callbacks reach the DeleteWine flow."""
 
@@ -524,7 +546,7 @@ class TestWebhookTimingLine(unittest.TestCase):
         status, lines = self._timing_lines(env, (
             ("cellar.CellarBackend.get_state", {"return_value": None}),
             ("cellar.CellarBackend.list_wines", {"return_value": []}),
-            ("chat_memory.ChatMemory.get_context", {"return_value": ([], "")}),
+            ("chat_memory.ChatMemory.get_context", {"return_value": MemoryContext()}),
             ("chat_memory.ChatMemory.save_turn", {}),
             ("wine_inventory.WineInventory.get_formatted_inventory", {"return_value": "inv"}),
             ("sommelier_ai.SommelierAI.parse_request",
@@ -574,7 +596,7 @@ class TestWebhookConcurrency(unittest.TestCase):
         targets = {
             "cellar.CellarBackend.get_state": {"return_value": None},
             "cellar.CellarBackend.list_wines": {"return_value": []},
-            "chat_memory.ChatMemory.get_context": {"return_value": ([], "")},
+            "chat_memory.ChatMemory.get_context": {"return_value": MemoryContext()},
             "chat_memory.ChatMemory.save_turn": {},
             "wine_inventory.WineInventory.get_formatted_inventory": {"return_value": "inv"},
             "sommelier_ai.SommelierAI.parse_request": {"return_value": self._CHAT},
@@ -621,7 +643,7 @@ class TestWebhookConcurrency(unittest.TestCase):
                                                    "side_effect": CellarBackend.get_state},
                 "cellar.CellarBackend._read_state": slow(None),
                 "cellar.CellarBackend.list_wines": slow([]),
-                "chat_memory.ChatMemory.get_context": slow(([], "")),
+                "chat_memory.ChatMemory.get_context": slow(MemoryContext()),
                 "wine_inventory.WineInventory.get_formatted_inventory": slow("inv"),
                 "sommelier_ai.SommelierAI.parse_request": slow(self._CHAT),
                 "sommelier_ai.SommelierAI.ask": slow("answer"),
@@ -751,7 +773,7 @@ class TestWebhookBundle(unittest.TestCase):
         self.assertEqual(parse.call_args.args[1][0]["row"], 2)
         self.assertEqual(ask.call_args.kwargs["history"], self._HISTORY)
         self.assertEqual(ask.call_args.kwargs["long_term_summary"], "אוהב ריוחה")
-        self.assertEqual(save.call_args.kwargs["history"], self._HISTORY)
+        self.assertEqual(save.call_args.kwargs["context"].history, self._HISTORY)
         self.assertEqual(send.call_args.kwargs.get("text"), "answer")
 
     def test_a_button_tap_reads_once_inline(self):

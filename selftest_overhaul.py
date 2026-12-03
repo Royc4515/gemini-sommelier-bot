@@ -51,7 +51,6 @@ os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123:FAKE")
 os.environ.setdefault("TELEGRAM_SECRET_TOKEN", "secret")
 os.environ.setdefault("ALLOWED_USER_ID", "999")
 os.environ.setdefault("GEMINI_API_KEY", "fake")
-os.environ.setdefault("WINE_CSV_URL", "https://fake/wines.csv")
 os.environ.setdefault("SHEETS_MEMORY_URL", "http://fake-webhook")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -200,11 +199,13 @@ with patch("telegram_client.TelegramClient.send_message") as mock_send, \
      patch("sommelier_ai.SommelierAI.parse_request",
            return_value={"intent": "set_status", "wine_row": 2,
                          "status": "Open", "details": ""}), \
-     patch("sommelier_ai.SommelierAI.ask") as mock_ask:
+     patch("sommelier_ai.SommelierAI.ask", return_value="SOMMELIER-ANSWER"):
     status = invoke({"message": {"text": "פתחתי את הפלם", "chat": {"id": 999}}})
     joined = sent_texts(mock_send)
 check("action message returns 200", status == "200 OK")
-check("action message ACTS (no sommelier chat)", not mock_ask.called)
+# The answer is drafted alongside the intent parse and dropped on an action
+# (spec 007 AC 10), so the check is that it is never SENT, not never asked.
+check("action message ACTS (no sommelier chat)", "SOMMELIER-ANSWER" not in joined)
 check("action message asks to confirm marking 'Flam - Classico'",
       "לסמן את" in joined and "Flam - Classico" in joined,
       f"sent: {joined[:70]}")

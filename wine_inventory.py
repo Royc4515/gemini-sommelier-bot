@@ -1,99 +1,70 @@
 """
-wine_inventory.py — Data Layer
+wine_inventory.py — the cellar as text for the model.
 
-Fetches and parses the wine inventory CSV from a remote Google Sheets URL.
-Uses only stdlib modules (urllib, csv) to keep the deployment lightweight.
+Builds the inventory block the sommelier answer and the photo pairing give the
+model, from the cellar list CellarBackend already reads (spec 011): within a
+request that is the one Apps Script bundle (spec 009), so this costs no extra
+call, and a bottle opened a moment ago shows as Open. It used to read the
+sheet's public CSV export, a second read path (constitution §3) that could lag
+the live sheet.
 """
 
-import csv
-import io
-import os
-import urllib.request
+from cellar import CellarBackend
 
-import timing
+
+# Columns in the A-N values list (cellar_model.ROW_ORDER).
+_WINERY, _NAME, _VINTAGE, _GRAPES, _PURPOSE, _OPENING = 0, 1, 3, 4, 10, 12
+
+EMPTY_INVENTORY = "המלאי ריק כרגע."
+
+# Model-facing, so English like the rest of the prompt. Without it a failed
+# read would arrive as an empty cellar and the model would say "you have no
+# wine" (spec 011 AC 12).
+INVENTORY_UNAVAILABLE = (
+    "(The cellar inventory could not be loaded right now. Do NOT assume the "
+    "cellar is empty. If the user asks for a bottle from their cellar, say you "
+    "couldn't load it this time and suggest asking again in a moment.)"
+)
+
+
+def _cell(values: list, index: int) -> str:
+    if index >= len(values):
+        return ""
+    value = values[index]
+    return "" if value is None else str(value).strip()
+
+
+def format_inventory(wines: list[dict] | None) -> str:
+    """The inventory block for *wines* (``CellarBackend.read_wines`` items).
+
+    None means the list couldn't be read. Rows without a winery or a wine name,
+    and bottles marked Finished, are left out, as the CSV path did.
+    """
+    if wines is None:
+        return INVENTORY_UNAVAILABLE
+
+    lines: list[str] = []
+    for wine in wines:
+        values = wine.get("values") or []
+        winery = _cell(values, _WINERY)
+        wine_name = _cell(values, _NAME)
+        status = str(wine.get("status") or "").strip()
+        if not winery or not wine_name or status == "Finished":
+            continue
+        lines.append(
+            f"{len(lines) + 1}. {winery} - {wine_name}\n"
+            f"   Vintage: {_cell(values, _VINTAGE) or 'N/A'} | "
+            f"Grapes: {_cell(values, _GRAPES) or 'N/A'}\n"
+            f"   Status: {status or 'N/A'} | Purpose: {_cell(values, _PURPOSE) or 'N/A'}\n"
+            # reason: label with the sheet's Hebrew column name so the model
+            # maps it to the "strictly enforce המלצת פתיחה" system instruction.
+            f"   המלצת פתיחה: {_cell(values, _OPENING) or 'N/A'}"
+        )
+    return "\n\n".join(lines) if lines else EMPTY_INVENTORY
 
 
 class WineInventory:
-    """Handles fetching, parsing, and formatting the wine inventory."""
+    """The inventory block, read through CellarBackend (the one data boundary)."""
 
-    FETCH_TIMEOUT_SECONDS = 4
-
-    def __init__(self):
-        self.csv_url: str = os.environ["WINE_CSV_URL"]
-
-    # ------------------------------------------------------------------
-    # Fetch
-    # ------------------------------------------------------------------
-    def fetch_inventory(self) -> str:
-        """Download the CSV content from *WINE_CSV_URL*.
-
-        Returns the raw text decoded with ``utf-8-sig`` (strips BOM if present).
-        Raises ``urllib.error.URLError`` on network failures.
-        """
-        request = urllib.request.Request(self.csv_url)
-        with timing.stage("csv"):
-            with urllib.request.urlopen(request, timeout=self.FETCH_TIMEOUT_SECONDS) as response:
-                raw_bytes: bytes = response.read()
-        return raw_bytes.decode("utf-8-sig")
-
-    # ------------------------------------------------------------------
-    # Parse
-    # ------------------------------------------------------------------
-    def parse_inventory(self, raw_csv: str) -> list[dict[str, str]]:
-        """Parse *raw_csv* into a list of row-dicts.
-
-        Rows are **skipped** when:
-        * 'יקב' (winery) is empty.
-        * 'שם היין' (wine name) is empty.
-        * 'סטטוס חדש' equals ``"Finished"``.
-        """
-        reader = csv.DictReader(io.StringIO(raw_csv))
-        rows: list[dict[str, str]] = []
-        for row in reader:
-            winery = (row.get("יקב") or "").strip()
-            wine_name = (row.get("שם היין") or "").strip()
-            status = (row.get("סטטוס חדש") or "").strip()
-
-            if not winery or not wine_name:
-                continue
-            if status == "Finished":
-                continue
-
-            rows.append(row)
-        return rows
-
-    # ------------------------------------------------------------------
-    # Format
-    # ------------------------------------------------------------------
     def get_formatted_inventory(self) -> str:
-        """Return a human-/LLM-readable inventory block.
-
-        Each entry includes: Winery, Wine Name, Vintage, Grapes,
-        Status (Open/Closed), Purpose, and Opening Recommendation (המלצת פתיחה).
-        """
-        raw_csv = self.fetch_inventory()
-        rows = self.parse_inventory(raw_csv)
-
-        if not rows:
-            return "המלאי ריק כרגע."
-
-        lines: list[str] = []
-        for i, row in enumerate(rows, start=1):
-            winery = row.get("יקב", "")
-            wine_name = row.get("שם היין", "")
-            vintage = row.get("בציר", "N/A")
-            grapes = row.get("זנים", "N/A")
-            status = row.get("סטטוס חדש", "N/A")
-            purpose = row.get("מטרה", "N/A")
-            opening_rec = row.get("המלצת פתיחה", "N/A")
-
-            lines.append(
-                f"{i}. {winery} — {wine_name}\n"
-                f"   Vintage: {vintage} | Grapes: {grapes}\n"
-                f"   Status: {status} | Purpose: {purpose}\n"
-                # reason: label with the sheet's Hebrew column name so the model
-                # maps it to the "strictly enforce המלצת פתיחה" system instruction.
-                f"   המלצת פתיחה: {opening_rec}"
-            )
-
-        return "\n\n".join(lines)
+        return format_inventory(CellarBackend().read_wines())

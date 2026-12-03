@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123:FAKE")
 os.environ.setdefault("GEMINI_API_KEY", "fake")
-os.environ.setdefault("WINE_CSV_URL", "https://fake/wines.csv")
 
 import timing  # noqa: E402
 
@@ -153,14 +152,6 @@ class ChokePointTests(unittest.TestCase):
                      "as:get:state:addwine=", "as:get:state:edit="):
             self.assertIn(name, line)
         self.assertNotIn("555", line)  # the chat id never reaches the log
-
-    def test_csv_fetch(self):
-        from wine_inventory import WineInventory
-
-        def work():
-            with patch("urllib.request.urlopen", return_value=_http_response(b"a,b\n")):
-                WineInventory().fetch_inventory()
-        self.assertIn(" csv=", _run(work))
 
     def test_telegram_send(self):
         from telegram_client import TelegramClient

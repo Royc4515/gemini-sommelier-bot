@@ -35,7 +35,7 @@ import chat_memory  # noqa: E402
 import request_reads  # noqa: E402
 import timing  # noqa: E402
 from cellar import CellarBackend, prefetch_reads  # noqa: E402
-from chat_memory import ChatMemory  # noqa: E402
+from chat_memory import ChatMemory, MemoryContext  # noqa: E402
 
 KEYS = ["1", "edit:1", "status:1", "delete:1", "orch:1"]
 _HISTORY = [{"role": "user", "text": "שלום", "ts": 1}]
@@ -108,6 +108,16 @@ class FakeAppsScript:
         return [g.get("action", "memory") for g in self.gets]
 
 
+def _failing_list(get_json):
+    """Wrap a fake's get_json so list_wines times out (an old script's own read)."""
+    def wrapped(params):
+        if params.get("action") == "list_wines":
+            get_json(params)  # recorded, then fails
+            raise TimeoutError("list_wines timed out")
+        return get_json(params)
+    return wrapped
+
+
 class BundleTestCase(unittest.TestCase):
     def use(self, api):
         self.api = api
@@ -155,7 +165,7 @@ class BundleTests(BundleTestCase):
         self.assertEqual(api.gets[0]["state"], KEYS)
         self.assertEqual(seen["states"]["edit:1"], {"flow": "editwine"})
         self.assertIsNone(seen["states"]["status:1"])
-        self.assertEqual(seen["context"], (_HISTORY, "סיכום"))
+        self.assertEqual(seen["context"], MemoryContext(_HISTORY, "סיכום"))
         self.assertEqual(seen["wines"], [{"row": 2, "values": ["Flam"]}])
         self.assertIn("as:get:bundle=", line)
 
@@ -172,7 +182,7 @@ class BundleTests(BundleTestCase):
         self.run_request(work)
         self.assertTrue(seen["legacy"])                       # AC 4
         self.assertEqual(seen["state"], {"flow": "status"})
-        self.assertEqual(seen["context"], (_HISTORY, "סיכום"))
+        self.assertEqual(seen["context"], MemoryContext(_HISTORY, "סיכום"))
         self.assertEqual(api.actions(), ["bundle", "addwine_state", "memory"])
 
     def test_a_failed_read_is_retried_once(self):
@@ -185,7 +195,7 @@ class BundleTests(BundleTestCase):
 
         line = self.run_request(work)
         self.assertEqual(api.actions(), ["bundle", "bundle"])  # AC 3
-        self.assertEqual(seen["context"], (_HISTORY, "סיכום"))
+        self.assertEqual(seen["context"], MemoryContext(_HISTORY, "סיכום"))
         self.assertIn("attempt 1/2", self.stderr)
         self.assertIn("as:get:bundle(fail)=", line)
 
@@ -224,7 +234,7 @@ class BundleTests(BundleTestCase):
         line = self.run_request(work)
         self.assertEqual(seen["wines"], [])
         self.assertEqual(seen["state"], {"flow": "status"})
-        self.assertEqual(seen["context"], (_HISTORY, "סיכום"))
+        self.assertEqual(seen["context"], MemoryContext(_HISTORY, "סיכום"))
         self.assertEqual(api.actions(), ["bundle"])
         self.assertIn("as:part:wines(fail)=", line)
 
@@ -266,13 +276,13 @@ class BundleTests(BundleTestCase):
             backend.update_wine(2, ["x"] * 14, {"winery": "Flam", "wine_name": ""})
             seen["wines"] = backend.list_wines()                # re-read after the write
             memory = ChatMemory()
-            memory.save_turn("1", "q", "a", history=[], long_term_summary="")
+            memory.save_turn("1", "q", "a", context=MemoryContext())
             seen["context"] = memory.get_context("1")
 
         self.run_request(work)
         self.assertEqual(seen["state"], {"flow": "status", "token": "t"})
         self.assertEqual(api.actions(), ["bundle", "list_wines"])  # memory came from the write
-        self.assertEqual([m["text"] for m in seen["context"][0]], ["q", "a"])
+        self.assertEqual([m["text"] for m in seen["context"].history], ["q", "a"])
 
     def test_nothing_outlives_the_request(self):
         api = self.use(FakeAppsScript())
@@ -289,7 +299,7 @@ class MemoryNeverErasedTests(BundleTestCase):
         memory = ChatMemory()
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertIsNone(memory.get_context("1"))
-            memory.save_turn("1", "q", "a", history=None, long_term_summary=None)
+            memory.save_turn("1", "q", "a", context=None)
         self.assertEqual(api.posts, [])
         self.assertIn("turn not saved", err.getvalue())
 
@@ -300,13 +310,81 @@ class MemoryNeverErasedTests(BundleTestCase):
             wait([prefetch_reads(pool, "1", KEYS)])
             memory = ChatMemory()
             self.assertIsNone(memory.get_context("1"))
-            memory.save_turn("1", "q", "a", history=None, long_term_summary=None)
+            memory.save_turn("1", "q", "a", context=None)
 
         self.run_request(work)
         self.assertEqual(api.actions(), ["bundle", "bundle", "memory"])
         written = api.posts[-1]
         self.assertEqual([m["text"] for m in written["active_history"]], ["שלום", "q", "a"])
         self.assertEqual(written["long_term_summary"], "סיכום")
+
+    # ---- spec 011: an unreadable cellar is not an empty one (AC 12-14) -----
+
+    def test_failed_bundle_makes_the_list_unreadable_not_empty(self):
+        self.use(FakeAppsScript(failures=2))
+        seen = {}
+
+        def work(pool):
+            wait([prefetch_reads(pool, "1", KEYS)])
+            backend = CellarBackend()
+            seen["read"] = backend.read_wines()
+            seen["list"] = backend.list_wines()
+
+        self.run_request(work)
+        self.assertIsNone(seen["read"])
+        self.assertEqual(seen["list"], [])   # the flows keep their [] contract
+
+    def test_a_failed_wines_part_makes_the_list_unreadable(self):
+        self.use(FakeAppsScript(parts={"wines": "Exception: cellar file busy"}))
+        seen = {}
+
+        def work(pool):
+            wait([prefetch_reads(pool, "1", KEYS)])
+            seen["read"] = CellarBackend().read_wines()
+
+        self.run_request(work)
+        self.assertIsNone(seen["read"])
+
+    def test_an_empty_cellar_reads_as_empty_not_unreadable(self):
+        self.use(FakeAppsScript(wines=[]))
+        seen = {}
+
+        def work(pool):
+            wait([prefetch_reads(pool, "1", KEYS)])
+            seen["read"] = CellarBackend().read_wines()
+
+        self.run_request(work)
+        self.assertEqual(seen["read"], [])
+
+    def test_old_script_list_failure_is_unreadable_and_not_retried(self):
+        api = self.use(FakeAppsScript(legacy=True))
+        api.get_json = _failing_list(api.get_json)
+        seen = {}
+
+        def work(pool):
+            wait([prefetch_reads(pool, "1", KEYS)])
+            backend = CellarBackend()
+            seen["first"] = backend.read_wines()
+            seen["second"] = backend.read_wines()
+
+        self.run_request(work)
+        self.assertIsNone(seen["first"])
+        self.assertIsNone(seen["second"])
+        self.assertEqual(api.actions().count("list_wines"), 1)
+
+    def test_a_cellar_write_clears_the_unreadable_mark(self):
+        api = self.use(FakeAppsScript(parts={"wines": "busy"}))
+        seen = {}
+
+        def work(pool):
+            wait([prefetch_reads(pool, "1", KEYS)])
+            backend = CellarBackend()
+            backend.append_rows([["x"] * 14])
+            seen["read"] = backend.read_wines()   # a fresh list_wines read
+
+        self.run_request(work)
+        self.assertEqual(seen["read"], [{"row": 2, "values": ["Flam"]}])
+        self.assertIn("list_wines", api.actions())
 
     def test_chat_draft_passes_none_when_the_history_was_unreadable(self):
         import chat_flow
@@ -318,7 +396,7 @@ class MemoryNeverErasedTests(BundleTestCase):
              patch("telegram_client.TelegramClient.send_chat_action"):
             chat_flow.answer_chat("1", "q")
         self.assertEqual(mock_ask.call_args.kwargs["history"], [])   # still answered
-        self.assertIsNone(mock_save.call_args.kwargs["history"])     # but not saved over
+        self.assertIsNone(mock_save.call_args.kwargs["context"])     # but not saved over
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ goes out before the memory write.
 
 import sys
 
-from chat_memory import ChatMemory
+from chat_memory import ChatMemory, MemoryContext
 from sommelier_ai import SommelierAI
 from telegram_client import TelegramClient
 from wine_inventory import WineInventory
@@ -24,8 +24,8 @@ _ERROR_REPLY = "⚠️ שגיאה פנימית. נסה שוב בעוד רגע."
 
 
 def _read_inventory() -> str:
-    # Constructed inside the task so a missing WINE_CSV_URL lands in the future
-    # (and becomes the error reply) instead of raising at request start.
+    # Run inside the task, so the read waits on the request's bundle on a
+    # worker thread (spec 009) and never on the request thread.
     return WineInventory().get_formatted_inventory()
 
 
@@ -54,19 +54,22 @@ class ChatDraft:
 
     def _ask(self, text: str) -> str:
         # An unreadable history (None) is answered without context, not refused.
-        history, long_term_summary = self._context.result() or ([], "")
+        # An expired session still arrives as turns (spec 011 decision 1); it is
+        # folded into the summary only after the reply, in save_turn.
+        context = self._context.result() or MemoryContext()
         return SommelierAI().ask(
             user_message=text,
             inventory_context=self._inventory.result(),
-            history=history,
-            long_term_summary=long_term_summary,
+            history=context.history,
+            long_term_summary=context.summary,
         )
 
     def deliver(self) -> None:
         """Wait for the answer, send it, then save the turn. Never raises.
 
         The reply goes out before the memory write (AC 4): the user doesn't wait
-        on bookkeeping, and a failed write never surfaces (save_turn swallows it).
+        on bookkeeping, including folding an expired session into the summary
+        (spec 011), and a failed write never surfaces (save_turn logs it).
         A failed read, model call or send becomes the Hebrew error reply, and an
         answer the user never received is not saved.
         """
@@ -86,15 +89,11 @@ class ChatDraft:
             return
         timing.mark("reply_at")
         try:
-            context = self._context.result()
-            # Pass the context read above so save_turn skips a round trip. If it
-            # couldn't be read, pass None: save_turn re-reads rather than write
-            # the turn over an empty history (spec 009 AC 9).
-            history, long_term_summary = context if context is not None else (None, None)
-            self._memory.save_turn(
-                str(self.chat_id), self._text, answer,
-                history=history, long_term_summary=long_term_summary,
-            )
+            # The context read above lets save_turn skip a round trip. None
+            # (unreadable) makes it re-read rather than write the turn over an
+            # empty history (spec 009 AC 9).
+            self._memory.save_turn(str(self.chat_id), self._text, answer,
+                                   context=self._context.result())
         except Exception as exc:
             # The user already has the answer; a lost turn is logged, not shown.
             sys.stderr.write(f"ERROR: memory save failed: {exc}\n")

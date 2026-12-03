@@ -73,7 +73,7 @@ The bot writes columns A-N, plus it defaults the `סטטוס חדש` (status) co
 
 Editing goes through the **same Apps Script Web App** as `/addwine` (`action="update_wine"`), locating the bottle by its sheet row index. A safety identity check (the row's original `יקב`/`שם היין`) refuses the write if the row shifted between listing and confirmation, so an edit can never clobber the wrong bottle. The list itself is fetched via `action="list_wines"`.
 
-> **Write mechanism / no second auth path.** The bot reads the cellar via a public CSV export URL and has no writable Google client. Writes (and the `/addwine` conversation state) go through the **same Apps Script Web App** already used for chat memory (`SHEETS_MEMORY_URL`), which executes as the sheet owner. After editing `apps_script.js`, paste it into the bound script (Extensions → Apps Script), confirm `CELLAR_FILE_ID`, and **redeploy the existing Web App version** so the URL stays the same.
+> **One data boundary.** The bot has no Google client of its own. Every cellar read and write (and the `/addwine` conversation state and chat memory) goes through the **same Apps Script Web App** already used for chat memory (`SHEETS_MEMORY_URL`), which executes as the sheet owner. After editing `apps_script.js`, paste it into the bound script (Extensions → Apps Script), confirm `CELLAR_FILE_ID`, and **redeploy the existing Web App version** so the URL stays the same.
 >
 > **One read per message (spec 009).** Each incoming message reads everything it may need (flow states, memory, cellar list) with a single `action="bundle"` GET, because six parallel calls per message were rejected by Apps Script together. Until the script with `bundle` is redeployed, the bot detects the older script and falls back to the per-item reads, so either deploy order is safe.
 >
@@ -86,7 +86,7 @@ Editing goes through the **same Apps Script Web App** as `/addwine` (`action="up
 The system employs a stateless, event-driven architecture designed for high availability:
 
 1. **Webhook Trigger**: A user sends a message via Telegram. Telegram fires an HTTP POST request to the Vercel Serverless Function endpoint (`api/index.py`).
-2. **State Retrieval**: The function synchronously fetches the latest cellar state directly from the configured Google Sheet via `urllib` and `csv` to minimize deployment payload size.
+2. **State Retrieval**: One Apps Script read (`action=bundle`) returns the flow states, the chat memory and the cellar list; the inventory the model sees is built from that list (spec 011), so it is never staler than the sheet.
 3. **Context Assembly**: The user's query and the parsed inventory state are compiled into a unified context window.
 4. **Model Inference**: The request is routed to the Google Gemini API. If the primary model hits a quota limit (`429`), is retired (`404`), or stays overloaded (`503`) after retries, the system gracefully degrades through the predefined fallback chain.
 5. **Response Dispatch**: The generated pairing recommendation is securely returned to the user via the Telegram Bot API.
@@ -115,12 +115,11 @@ Set these in Vercel (or a local `.env.local` file):
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_SECRET_TOKEN=your_webhook_secret     # required; webhook fails closed without it
 GEMINI_API_KEY=your_gemini_api_key
-WINE_CSV_URL=https://docs.google.com/.../export?format=csv   # public CSV export
+SHEETS_MEMORY_URL=https://script.google.com/.../exec   # Apps Script Web App: cellar, memory, flows
+SHEETS_SECRET=shared_secret                   # must match BOT_SECRET in the Apps Script properties
 
 # Optional
 ALLOWED_USER_ID=your_telegram_chat_id         # restrict the bot to a single user
-SHEETS_MEMORY_URL=https://script.google.com/.../exec   # Apps Script Web App (memory + /addwine)
-SHEETS_SECRET=shared_secret                   # must match BOT_SECRET in the Apps Script properties
 CELLAR_FILE_ID=your_cellar_spreadsheet_id     # defaults to the bundled sheet id
 CRON_SECRET=random_long_string                # enables /api/smoke (live check after each change); 401 without it
 ```
