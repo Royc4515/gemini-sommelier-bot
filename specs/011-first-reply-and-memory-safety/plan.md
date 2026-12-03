@@ -1,6 +1,6 @@
 # Plan - Feature 011 Faster first reply, no silent memory loss, one cellar source
 
-**Status:** draft
+**Status:** approved (owner, 2026-12-03: "מאשר את התוכנית")
 **Spec:** ./spec.md
 
 ## Approach
