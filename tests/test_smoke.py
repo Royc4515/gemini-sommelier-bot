@@ -31,6 +31,7 @@ os.environ["TELEGRAM_SECRET_TOKEN"] = "test-secret"
 os.environ["ALLOWED_USER_ID"] = "999"
 os.environ.setdefault("GEMINI_API_KEY", "fake")
 
+from chat_memory import MemoryContext  # noqa: E402
 import dry_run  # noqa: E402
 import smoke_runner  # noqa: E402
 import timing  # noqa: E402
@@ -172,7 +173,7 @@ class RunTests(unittest.TestCase):
             "cellar.CellarBackend.read_bundle": {"return_value": None},
             "cellar.CellarBackend.list_wines": {"return_value": [
                 {"row": 2, "status": "Closed", "values": ["Flam", "Classico"] + [""] * 12}]},
-            "chat_memory.ChatMemory.get_context": {"return_value": ([], "")},
+            "chat_memory.ChatMemory.get_context": {"return_value": MemoryContext()},
             "chat_memory.ChatMemory.save_turn": {},
             "chat_memory.ChatMemory.clear": {},
             "wine_inventory.WineInventory.get_formatted_inventory": {"return_value": "inv"},
