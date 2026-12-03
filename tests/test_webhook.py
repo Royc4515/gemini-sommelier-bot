@@ -35,7 +35,6 @@ os.environ["TELEGRAM_BOT_TOKEN"] = "123:FAKE_TOKEN"
 os.environ["TELEGRAM_SECRET_TOKEN"] = "test-secret"
 os.environ["ALLOWED_USER_ID"] = "999"
 os.environ["GEMINI_API_KEY"] = "fake-gemini-key"
-os.environ["WINE_CSV_URL"] = "https://fake/wines.csv"
 
 
 _legacy_reads = None

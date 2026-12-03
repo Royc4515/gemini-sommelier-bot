@@ -39,7 +39,8 @@ class FakeApi:
 
     def post_json(self, payload):
         self.writes.append((payload["chat_id"], payload["state"]))
-        return {}
+        # What apps_script.js _stateSet answers (spec 011 checks it).
+        return {"status": "cleared" if payload["state"] is None else "success"}
 
 
 def _backend_with(api):
@@ -78,6 +79,29 @@ class StateCacheTests(unittest.TestCase):
             self.assertIsNone(backend.get_state("status:1"))
         self.assertEqual(self.api.reads, [])  # both answered from the cache
         self.assertEqual(len(self.api.writes), 2)
+
+    def test_an_unconfirmed_state_write_raises_and_leaves_the_cache(self):
+        # spec 011 AC 8: Apps Script answers a failure as HTTP 200 {"error"}.
+        from apps_script_client import AppsScriptError
+        self.api.post_json = lambda payload: {"error": "Service invoked too many times"}
+        with request_state_cache():
+            backend = CellarBackend()
+            with self.assertRaises(AppsScriptError):
+                backend.set_state("edit:1", {"flow": "editwine", "step": "confirm"})
+            with self.assertRaises(AppsScriptError):
+                backend.clear_state("edit:1")
+            # The cache still holds what Apps Script actually has.
+            self.assertEqual(backend.get_state("edit:1")["step"], "pick")
+
+    def test_an_expired_state_whose_clear_fails_still_reads_as_none(self):
+        self.api.states["edit:1"] = {"flow": "editwine"}
+        self.api.get_json = lambda params: {"state": {"flow": "editwine"},
+                                            "updated_at": time.time() - 99999}
+        self.api.post_json = lambda payload: {"error": "busy"}
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(CellarBackend().get_state("edit:1"))
 
     def test_mutating_a_returned_state_does_not_change_the_cache(self):
         with request_state_cache():

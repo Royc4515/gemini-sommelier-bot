@@ -19,7 +19,7 @@ import os
 import sys
 import time
 
-from apps_script_client import AppsScriptClient
+from apps_script_client import AppsScriptClient, check_reply
 import request_reads
 import timing
 
@@ -99,7 +99,7 @@ def _load_bundle(chat_id: str, state_keys: list[str]) -> None:
         for key in state_keys:
             request_reads.store_state(key, None)
         request_reads.fail_memory(chat_id)
-        request_reads.store_wines([])
+        request_reads.fail_wines()
         return
     if doc is None:
         request_reads.mark_legacy()
@@ -161,7 +161,11 @@ class CellarBackend:
             return None
         # reason: a crashed/abandoned flow must not trap the user forever; expire it.
         if (time.time() - float(doc.get("updated_at") or 0)) > self.TTL_SEC:
-            self.clear_state(key)
+            try:
+                self.clear_state(key)
+            except Exception as exc:
+                # Expired either way; a failed cleanup is retried on the next read.
+                sys.stderr.write(f"ERROR: expired state not cleared: {exc}\n")
             return None
         return state
 
@@ -226,7 +230,7 @@ class CellarBackend:
             request_reads.store_wines(wines)
         except Exception as exc:
             _part_failed("wines", exc)
-            request_reads.store_wines([])
+            request_reads.fail_wines()
 
     def peek_state(self, key: str) -> dict | None:
         """The value stored under *key*, with no flow TTL. Raises if it can't be read.
@@ -239,13 +243,18 @@ class CellarBackend:
         return doc.get("state") or None
 
     def set_state(self, chat_id: str, state: dict) -> None:
-        self._api.post_json({"action": "addwine_state", "chat_id": chat_id,
-                             "state": state, "updated_at": time.time()})
+        """Save a flow state. Raises if Apps Script didn't confirm it (spec 011 AC 8):
+        a flow whose step silently didn't save looks to the user like a dead bot."""
+        check_reply(self._api.post_json({"action": "addwine_state", "chat_id": chat_id,
+                                         "state": state, "updated_at": time.time()}),
+                    ("success",), "state set")
         request_reads.store_state(chat_id, state)
 
     def clear_state(self, chat_id: str) -> None:
-        # state=null tells the Apps Script to delete the row.
-        self._api.post_json({"action": "addwine_state", "chat_id": chat_id, "state": None})
+        # state=null tells the Apps Script to delete the row; it answers "cleared".
+        check_reply(self._api.post_json({"action": "addwine_state", "chat_id": chat_id,
+                                         "state": None}),
+                    ("success", "cleared"), "state clear")
         request_reads.store_state(chat_id, None)
 
     def append_rows(self, rows: list[list], status: str = "Closed") -> dict:
@@ -267,23 +276,33 @@ class CellarBackend:
         """Return every cellar row that holds a wine, with its sheet row index.
 
         Each item is ``{"row": <1-indexed sheet row>, "values": [A..N],
-        "status": <status cell>}``. Used by /editwine to let the user pick a
-        bottle and edit it in place (the row index is the unambiguous handle).
-        Returns [] if the backend is unconfigured or the call fails. Within a
-        request the bundle (spec 009) or the first read answers it, until a
-        cellar write in the same request drops it.
+        "status": <status cell>}``. Used by the flows' pickers and the
+        orchestrator (the row index is the unambiguous handle). Returns [] if the
+        backend is unconfigured or the list couldn't be read; use read_wines()
+        where "unreadable" must not look like "empty".
+        """
+        return self.read_wines() or []
+
+    def read_wines(self) -> list[dict] | None:
+        """The cellar list, or None when it couldn't be read (spec 011 AC 12).
+
+        Within a request the bundle (spec 009) or the first read answers it,
+        until a cellar write in the same request drops it.
         """
         hit, wines = request_reads.lookup_wines()
         if hit:
-            return wines
+            return None if request_reads.wines_failed() else wines
         if not self._api.configured:
             return []
         try:
             doc = self._api.get_json({"action": "list_wines"})
+            wines = doc.get("wines")
+            if not isinstance(wines, list):
+                raise ValueError("list_wines reply has no wines list")
         except Exception as exc:
-            sys.stderr.write(f"ERROR: list_wines failed: {exc}\n")
-            return []
-        wines = doc.get("wines") or []
+            sys.stderr.write(f"ERROR: list_wines failed: {self._api.redact(str(exc))}\n")
+            request_reads.fail_wines()
+            return None
         request_reads.store_wines(wines)
         return wines
 

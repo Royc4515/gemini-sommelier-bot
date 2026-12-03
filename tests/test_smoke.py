@@ -30,7 +30,6 @@ os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123:FAKE")
 os.environ["TELEGRAM_SECRET_TOKEN"] = "test-secret"
 os.environ["ALLOWED_USER_ID"] = "999"
 os.environ.setdefault("GEMINI_API_KEY", "fake")
-os.environ.setdefault("WINE_CSV_URL", "https://fake/wines.csv")
 
 import dry_run  # noqa: E402
 import smoke_runner  # noqa: E402

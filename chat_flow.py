@@ -24,8 +24,8 @@ _ERROR_REPLY = "⚠️ שגיאה פנימית. נסה שוב בעוד רגע."
 
 
 def _read_inventory() -> str:
-    # Constructed inside the task so a missing WINE_CSV_URL lands in the future
-    # (and becomes the error reply) instead of raising at request start.
+    # Run inside the task, so the read waits on the request's bundle on a
+    # worker thread (spec 009) and never on the request thread.
     return WineInventory().get_formatted_inventory()
 
 

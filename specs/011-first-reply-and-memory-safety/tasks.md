@@ -1,6 +1,6 @@
 # Tasks - Feature 011 Faster first reply, no silent memory loss, one cellar source
 
-**Status:** draft
+**Status:** approved (owner, 2026-12-03: "מאשר את המשימות, תתחיל")
 **Plan:** ./plan.md
 
 Ordered, each independently testable. The suite stays green after every task.

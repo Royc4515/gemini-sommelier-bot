@@ -42,6 +42,7 @@ class _Snapshot:
         self._memory: dict[str, dict] = {}
         self._memory_failed: set[str] = set()
         self._wines: list | None = None
+        self._wines_failed = False    # the list couldn't be read (spec 011 AC 12)
         self._pending = None          # the bundle's Future while it is in flight
         self._loader = None           # thread id running the bundle
         self.legacy = False
@@ -177,6 +178,26 @@ def store_wines(wines: list) -> None:
     if snap is not None:
         with snap._lock:
             snap._wines = copy.deepcopy(wines)
+            snap._wines_failed = False
+
+
+def fail_wines() -> None:
+    """The cellar list couldn't be read: readers get [] (or None from
+    read_wines), and nobody re-reads it in this request."""
+    snap = _snapshot(wait=False)
+    if snap is not None:
+        with snap._lock:
+            snap._wines = []
+            snap._wines_failed = True
+
+
+def wines_failed() -> bool:
+    """True when this request's cellar list is the degraded [] of a failed read."""
+    snap = _snapshot()
+    if snap is None:
+        return False
+    with snap._lock:
+        return snap._wines_failed
 
 
 def forget_wines() -> None:
@@ -185,3 +206,4 @@ def forget_wines() -> None:
     if snap is not None:
         with snap._lock:
             snap._wines = None
+            snap._wines_failed = False

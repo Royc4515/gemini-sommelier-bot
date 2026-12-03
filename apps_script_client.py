@@ -20,6 +20,36 @@ import urllib.request
 import timing
 
 
+class AppsScriptError(RuntimeError):
+    """Apps Script answered, but not with success.
+
+    The Web App reports a failure as HTTP 200 with ``{"error": ...}`` (doPost
+    catches everything), so a write that "returned" may still not have landed.
+    """
+
+
+def _redact(text: str) -> str:
+    secret = os.environ.get("SHEETS_SECRET", "").strip()
+    return text.replace(secret, "***") if secret else text
+
+
+def check_reply(reply, ok: tuple[str, ...], action: str) -> dict:
+    """Return *reply* if its ``status`` is one of *ok*, else raise AppsScriptError.
+
+    The error names *action* and the script's own error text (redacted, capped),
+    never the payload: callers log it, and a payload holds the conversation.
+    A module function rather than a client method, so every transport (and every
+    test double) only has to provide post_json.
+    """
+    if isinstance(reply, dict) and reply.get("status") in ok:
+        return reply
+    if isinstance(reply, dict):
+        detail = reply.get("error") or f"status={reply.get('status')!r}"
+    else:
+        detail = f"unexpected reply {type(reply).__name__}"
+    raise AppsScriptError(f"{action}: {_redact(str(detail))[:200]}")
+
+
 class AppsScriptClient:
     """Secret-signed JSON transport over the shared Apps Script Web App.
 
@@ -55,7 +85,7 @@ class AppsScriptClient:
 
     def redact(self, text: str) -> str:
         """*text* with the shared secret blanked, for error messages that get logged."""
-        return text.replace(self._secret, "***") if self._secret else text
+        return _redact(text)
 
     def post_json(self, payload: dict) -> dict:
         """POST *payload* as JSON, signing it with the secret; return parsed JSON.
