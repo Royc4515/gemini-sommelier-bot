@@ -1,6 +1,7 @@
 # Feature 011 - Faster first reply, no silent memory loss, one cellar source
 
-**Status:** draft
+**Status:** approved (owner, 2026-12-03: "מאשר את 011", with the three
+recommended decisions)
 **Author/date:** Claude / 2026-12-03
 
 ## Why

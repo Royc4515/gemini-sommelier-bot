@@ -46,4 +46,4 @@ specs/
 | 008 | Automated live smoke test (/api/smoke + daily cron) | approved | approved | approved | ✅ live 2026-10-01 (first run 5/8, failures are Apps Script timeouts); amended: runs only after a change |
 | 009 | One Apps Script read per message | approved | approved | approved | code merged (#24); legacy path live-verified 2026-11-11 (smoke 8/8, median 5.0 s, no failed read); `apps_script.js` redeploy + 3 runs for AC 7 pending (owner) |
 | 010 | Author credit (/about, /help, bot profile) | approved | folded into spec | folded into spec | code done; `/start` after deploy pushes the profile (owner) |
-| 011 | Faster first reply, no silent memory loss, one cellar source | draft | - | - | spec awaiting owner approval (3 decisions) |
+| 011 | Faster first reply, no silent memory loss, one cellar source | approved | draft | - | plan awaiting owner approval |
